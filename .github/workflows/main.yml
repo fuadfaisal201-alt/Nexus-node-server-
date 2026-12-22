@@ -1,0 +1,49 @@
+
+name: Build NEXUS Node Server (APK)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Uji Node.js
+        run: node node-runtime/test/smoke.js
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Download Node.js Runtime
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/download-runtime.sh
+
+      - name: Verify Build
+        run: bash scripts/verify-build.sh
+
+      - name: Build APK
+        run: gradle -p android assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-node-server-debug
+          path: android/app/build/outputs/apk/debug/*.apk
