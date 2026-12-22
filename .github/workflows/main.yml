@@ -21,6 +21,125 @@ jobs:
           unzip -q "nexus-node-server (1).zip"
           cp -a nexus-node-server/. .
 
+      - name: Tambalan Android 6
+        run: |
+          cat > android/app/src/main/cpp/compat.c <<'EOF'
+          /* Fungsi yang dibutuhkan libnode.so tetapi belum ada di Android 6 */
+          #include <errno.h>
+          #include <pthread.h>
+          #include <stdlib.h>
+
+          const unsigned char in6addr_any[16] = {0};
+
+          typedef struct {
+              pthread_mutex_t m;
+              pthread_cond_t c;
+              unsigned total, waiting, round, leaving;
+          } barrier;
+
+          int pthread_barrier_init(void *p, const void *attr, unsigned count) {
+              (void) attr;
+              if (count == 0) return EINVAL;
+              barrier *b = calloc(1, sizeof(*b));
+              if (!b) return ENOMEM;
+              pthread_mutex_init(&b->m, NULL);
+              pthread_cond_init(&b->c, NULL);
+              b->total = count;
+              *(barrier **) p = b;
+              return 0;
+          }
+
+          int pthread_barrier_wait(void *p) {
+              barrier *b = *(barrier **) p;
+              int result = 0;
+              pthread_mutex_lock(&b->m);
+              unsigned round = b->round;
+              b->leaving++;
+              if (++b->waiting == b->total) {
+                  b->waiting = 0;
+                  b->round++;
+                  result = -1; /* PTHREAD_BARRIER_SERIAL_THREAD */
+                  pthread_cond_broadcast(&b->c);
+              } else {
+                  while (round == b->round) pthread_cond_wait(&b->c, &b->m);
+              }
+              if (--b->leaving == 0) pthread_cond_broadcast(&b->c);
+              pthread_mutex_unlock(&b->m);
+              return result;
+          }
+
+          int pthread_barrier_destroy(void *p) {
+              barrier *b = *(barrier **) p;
+              pthread_mutex_lock(&b->m);
+              while (b->leaving > 0) pthread_cond_wait(&b->c, &b->m);
+              pthread_mutex_unlock(&b->m);
+              pthread_mutex_destroy(&b->m);
+              pthread_cond_destroy(&b->c);
+              free(b);
+              return 0;
+          }
+          EOF
+          cat > android/app/src/main/cpp/ifaddrs_compat.c <<'EOF'
+          /* getifaddrs sederhana (IPv4) untuk Android 6 */
+          #include <ifaddrs.h>
+          #include <net/if.h>
+          #include <netinet/in.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/ioctl.h>
+          #include <sys/socket.h>
+          #include <unistd.h>
+
+          struct node {
+              struct ifaddrs ifa;
+              char name[IFNAMSIZ + 1];
+              struct sockaddr addr, mask;
+          };
+
+          void freeifaddrs(struct ifaddrs *list) {
+              while (list) {
+                  struct ifaddrs *next = list->ifa_next;
+                  free(list);
+                  list = next;
+              }
+          }
+
+          int getifaddrs(struct ifaddrs **out) {
+              struct ifreq reqs[64];
+              struct ifconf conf;
+              struct ifaddrs *head = NULL;
+              int fd = socket(AF_INET, SOCK_DGRAM, 0);
+              if (fd < 0) return -1;
+              conf.ifc_len = sizeof(reqs);
+              conf.ifc_req = reqs;
+              if (ioctl(fd, SIOCGIFCONF, &conf) < 0) { close(fd); return -1; }
+              int count = conf.ifc_len / (int) sizeof(struct ifreq);
+              for (int i = 0; i < count; i++) {
+                  struct ifreq flags = reqs[i], mask = reqs[i];
+                  if (ioctl(fd, SIOCGIFFLAGS, &flags) < 0 || ioctl(fd, SIOCGIFNETMASK, &mask) < 0) continue;
+                  struct node *n = calloc(1, sizeof(*n));
+                  if (!n) { freeifaddrs(head); close(fd); return -1; }
+                  memcpy(n->name, reqs[i].ifr_name, IFNAMSIZ);
+                  n->addr = reqs[i].ifr_addr;
+                  n->mask = mask.ifr_addr;
+                  n->mask.sa_family = AF_INET;
+                  n->ifa.ifa_name = n->name;
+                  n->ifa.ifa_flags = (unsigned short) flags.ifr_flags;
+                  n->ifa.ifa_addr = &n->addr;
+                  n->ifa.ifa_netmask = &n->mask;
+                  n->ifa.ifa_next = head;
+                  head = &n->ifa;
+              }
+              close(fd);
+              *out = head;
+              return 0;
+          }
+          EOF
+          sed -i 's/^target_link_libraries(nexus_native node log).*/add_library(nexus_compat SHARED compat.c ifaddrs_compat.c)\ntarget_link_options(nexus_native PRIVATE "-Wl,--no-as-needed")\ntarget_link_libraries(nexus_native nexus_compat node log)/' android/app/src/main/cpp/CMakeLists.txt
+          sed -i '/System.loadLibrary("node")/d' android/app/src/main/java/com/fuad/nexus/core/NativeBridge.kt
+          sed -i 's|"Runtime Node.js tidak ditemukan di APK (libnode.so)"|"Gagal memuat Node: ${t.message}"|' android/app/src/main/java/com/fuad/nexus/services/ServerService.kt
+          grep -q nexus_compat android/app/src/main/cpp/CMakeLists.txt
+
       - name: Uji Node.js
         run: node node-runtime/test/smoke.js
 
@@ -45,6 +164,11 @@ jobs:
 
       - name: Build APK
         run: gradle -p android assembleDebug --no-daemon --stacktrace
+
+      - name: Periksa isi APK
+        run: |
+          unzip -l android/app/build/outputs/apk/debug/*.apk | grep "lib/"
+          unzip -l android/app/build/outputs/apk/debug/*.apk | grep -q "lib/armeabi-v7a/libnexus_compat.so"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
