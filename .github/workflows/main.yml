@@ -139,6 +139,9 @@ jobs:
           sed -i '/System.loadLibrary("node")/d' android/app/src/main/java/com/fuad/nexus/core/NativeBridge.kt
           sed -i 's|"Runtime Node.js tidak ditemukan di APK (libnode.so)"|"Gagal memuat Node: ${t.message}"|' android/app/src/main/java/com/fuad/nexus/services/ServerService.kt
           grep -q nexus_compat android/app/src/main/cpp/CMakeLists.txt
+          sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|&<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />|' android/app/src/main/AndroidManifest.xml
+          sed -i 's|^    fun startImport() {|&\n        if (Build.VERSION.SDK_INT in 23..32 \&\& checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {\n            requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), 12)\n            toast("Izinkan akses penyimpanan, lalu tekan Impor ZIP lagi")\n            return\n        }|' android/app/src/main/java/com/fuad/nexus/MainActivity.kt
+          grep -q READ_EXTERNAL_STORAGE android/app/src/main/java/com/fuad/nexus/MainActivity.kt
 
       - name: Uji Node.js
         run: node node-runtime/test/smoke.js
